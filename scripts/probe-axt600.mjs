@@ -24,22 +24,26 @@ const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? Number(args[i + 1]) : fallback;
 };
+// experiments: --flags 0x01 writes 0x01070109 (Wireless Workbench: 0xff),
+// --rbw kHz writes 0x01070108 (Wireless Workbench: the step)
 const host = args.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
 if (!host) {
-  console.error('usage: npm run probe -- <AXT600 IP address> [--start MHz] [--stop MHz] [--step kHz] [--passes N]');
+  console.error('usage: npm run probe -- <AXT600 IP address> [--start MHz] [--stop MHz] [--step kHz] [--passes N] [--flags 0xff] [--rbw kHz]');
   process.exit(2);
 }
 const startMHz = flag('start', 470);
 const stopMHz = flag('stop', 616);
 const stepKHz = flag('step', 200);
 const passes = flag('passes', 2);
+const scanFlags = flag('flags', 0xff);
+const rbwKhz = flag('rbw', null);
 
 const t0 = Date.now();
 const since = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)} s`;
 const say = (line) => console.log(`${since()}  ${line}`);
 const report = {
   host,
-  request: { startMHz, stopMHz, stepKHz, passes },
+  request: { startMHz, stopMHz, stepKHz, passes, flags: `0x${scanFlags.toString(16)}`, rbwKhz },
   log: [],
   identity: null,
   plan: null,
@@ -66,6 +70,8 @@ link.onFatal = (err) => {
 
 // see the raw events too, for the report
 const passTimes = [];
+let readings = new Map(); // kHz -> every value reported for it this pass
+let passStartedAt = Date.now();
 let finish;
 const done = new Promise((resolve) => (finish = resolve));
 
@@ -76,7 +82,8 @@ async function main() {
 
   const plan = planScan({ startHz: startMHz * 1e6, stopHz: stopMHz * 1e6, rbwHz: stepKHz * 1e3 });
   report.plan = plan;
-  await link.configureScan(plan);
+  await link.configureScan({ ...plan, flags: scanFlags, rbwKhz });
+  if (scanFlags !== 0xff || rbwKhz != null) log(`experiment: flags 0x${scanFlags.toString(16)}, RBW ${rbwKhz ?? stepKHz} kHz`);
   log(`expecting ${plan.deviceCount} points per pass, up to ${plan.sweepTimeMs / 1000} s a pass`);
 
   const original = link.handleDmp.bind(link);
@@ -92,6 +99,13 @@ async function main() {
         }
       } else if (item.address >= 0x10000000) {
         const index = item.address - 0x10000000;
+        // every reading of every point this pass, to tell one antenna from the other
+        for (let j = 0; j < item.count; j += 1) {
+          const khz = 470_000 + index * 25 + j * plan.stepHz / 1000;
+          const seen = readings.get(khz) ?? [];
+          seen.push(item.value.readInt16BE(j * 2) / 10);
+          readings.set(khz, seen);
+        }
         report.tiles += 1;
         report.indexes.min = Math.min(report.indexes.min, index);
         report.indexes.max = Math.max(report.indexes.max, index + item.count - 1);
@@ -124,13 +138,32 @@ async function main() {
       missing: missing.map(([a, b]) => `${(a / 1e6).toFixed(3)}–${(b / 1e6).toFixed(3)} MHz`),
       amplitudesDbm: amplitudes,
     };
+    // how often each point came, and how the readings compare
+    const perPoint = {};
+    let higher = 0, equal = 0, lower = 0;
+    for (const values of readings.values()) {
+      perPoint[values.length] = (perPoint[values.length] ?? 0) + 1;
+      if (values.length >= 2) {
+        if (values[1] > values[0]) higher += 1;
+        else if (values[1] === values[0]) equal += 1;
+        else lower += 1;
+      }
+    }
+    pass.seconds = +((Date.now() - passStartedAt) / 1000).toFixed(1);
+    pass.readingsPerPoint = perPoint;
+    pass.secondVsFirst = { higher, equal, lower };
+    pass.readings = [...readings].sort((a, b) => a[0] - b[0]).map(([khz, v]) => [khz / 1000, ...v]);
+    readings = new Map();
+    passStartedAt = Date.now();
     report.passes.push(pass);
-    log(`PASS ${report.passes.length} complete: ${amplitudes.length} points, median ${floor} dBm`);
+    log(`PASS ${report.passes.length} complete in ${pass.seconds} s: ${amplitudes.length} points, median ${floor} dBm`);
+    log(`   readings per point ${JSON.stringify(perPoint)}; 2nd vs 1st ${JSON.stringify(pass.secondVsFirst)}`);
     log(`   strongest: ${peaks.slice(0, 4).join(', ')}`);
     if (missing.length) log(`   not reported: ${pass.missing.join(', ')}`);
     if (report.passes.length >= passes) finish();
   });
 
+  passStartedAt = Date.now();
   await link.startScan(
     (tile) => assembler.add(tile),
     () => assembler.passEnd()

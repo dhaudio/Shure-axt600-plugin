@@ -182,7 +182,11 @@ export class Axt600NetworkLink {
     );
   }
 
-  async configureScan({ startHz, stepHz, deviceCount }) {
+  /**
+   * `rbwKhz` and `flags` are for experiments (scripts/probe-axt600.mjs):
+   * Wireless Workbench always writes the RBW equal to the step and 0xff.
+   */
+  async configureScan({ startHz, stepHz, deviceCount, rbwKhz = null, flags = 0xff }) {
     const startKhz = Math.round(startHz / 1000);
     const stepKhz = Math.round(stepHz / 1000);
     const stopKhz = startKhz + (deviceCount - 1) * stepKhz;
@@ -190,8 +194,8 @@ export class Axt600NetworkLink {
       [P.SCAN_START_KHZ, u32(startKhz)],
       [P.SCAN_STOP_KHZ, u32(stopKhz)],
       [P.SCAN_STEP_KHZ, u32(stepKhz)],
-      [P.SCAN_RBW_KHZ, u32(stepKhz)],
-      [P.SCAN_FLAGS, u8(0xff)],
+      [P.SCAN_RBW_KHZ, u32(rbwKhz ?? stepKhz)],
+      [P.SCAN_FLAGS, u8(flags)],
     ];
 
     await this.#watchScanState();
