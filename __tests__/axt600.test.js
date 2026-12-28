@@ -29,6 +29,7 @@ const slpPort = await freePort();
 process.env.SB_AXT600_SLP_PORT = String(slpPort);
 process.env.SB_AXT600_MOCK = '1';
 process.env.SB_AXT600_SIM_TIMESCALE = '0.002';
+process.env.SB_AXT600_HEALTH_MS = '150';
 
 const unit = await startFakeAxt600({ slpPort, name: 'FOH AXT600', skip: [600e6, 605e6] });
 
@@ -195,6 +196,35 @@ test('a sweep arrives on the configured axis, with the venue in it', async (t) =
   const floor = Math.max(...body.amplitudesDbm.slice(at(480e6), at(500e6)));
   assert.ok(carrier > -50, `carrier only reached ${carrier}`);
   assert.ok(floor < -90, `floor rose to ${floor}`);
+});
+
+test('an antenna DC fault and over temperature become warnings, and clear', async (t) => {
+  // read-only health properties from the device description: 0x01070406/7 and 0x01000028
+  await configure({ startHz: START_HZ, stopHz: STOP_HZ, rbwHz: 1_000_000 });
+  unit.setProperty(0x01070407, [1]);
+  unit.setProperty(0x01000028, [1]);
+  t.after(() => {
+    unit.setProperty(0x01070407, [0]);
+    unit.setProperty(0x01000028, [0]);
+  });
+  const ids = async () => ((await listed()).status.warnings ?? []).map((w) => w.id);
+  const raised = await until(
+    async () => {
+      const now = await ids();
+      return now.includes('axt600-antenna-b-dc-fault') && now.includes('axt600-over-temperature') ? now : null;
+    },
+    { what: 'the health warnings' }
+  );
+  assert.ok(!raised.includes('axt600-antenna-a-dc-fault'));
+  unit.setProperty(0x01070407, [0]);
+  unit.setProperty(0x01000028, [0]);
+  await until(
+    async () => {
+      const now = await ids();
+      return !now.includes('axt600-antenna-b-dc-fault') && !now.includes('axt600-over-temperature') ? true : null;
+    },
+    { what: 'the health warnings to clear' }
+  );
 });
 
 test('a band the unit never reports is filled and named in a warning', async (t) => {

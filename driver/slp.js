@@ -157,6 +157,15 @@ export class SlpListener {
       .map((s) => s.advert);
   }
 
+  /**
+   * Whatever controller or unit announced this component id recently (not only
+   * AXT600s): to name the controller that holds a unit's scanner.
+   */
+  heardCid(cid) {
+    const seen = cid && this.#seen.get(Buffer.from(cid).toString('hex'));
+    return seen && Date.now() - seen.at < FORGET_AFTER_MS * 4 ? seen.advert : null;
+  }
+
   /** The advert for this host, waiting for one if none has been heard yet. */
   advertFor(host, timeoutMs = 9_000) {
     return this.#lookup((a) => a.host === host, timeoutMs);

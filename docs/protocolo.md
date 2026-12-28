@@ -65,15 +65,21 @@ total, contándose a sí mismo.
 | Dirección | Qué es | Valor |
 |---|---|---|
 | `0x01000000`, `0x01000012` | modelo | `"AXT600"` |
-| `0x01000002` | (número de serie?) | `"VT000000000"` |
+| `0x01000002` | número de serie | `"VT000000000"` |
 | `0x01000004` | firmware | 4 × u16: `2, 1, 41, 0` |
 | `0x0100002b` | tiempo encendido | `"0:15:47"` |
 | `0x01010100` | MAC | `00 0e dd …` (6 bytes) |
 | `0x01010102` | IP | `c0 a8 01 03` |
 | `0x01010103` | máscara | `ff ff 00 00` |
 | `0x01070220` | pasos disponibles | `";25;200;1000"` |
-| `0x01070221` | (resoluciones?) | `";200;25;1000"` |
-| `0x01070201`, `0x01070202` | último inicio y paso | u32 kHz |
+| `0x01070221` | resoluciones disponibles | `";200;25;1000"` |
+| `0x01070200` | cómo se reparten los datos | `0`: lineal |
+| `0x01070201`, `0x01070202` | frecuencia base y paso de los datos | u32 kHz: 470 000 y 25 (la rejilla de los datos) |
+| `0x01070210` | valores por frecuencia | `1` |
+| `0x01000024` | temperatura | i8, °C |
+| `0x01000026`, `0x01000028` | ventiladores, sobretemperatura | u8: `1` = aviso |
+| `0x01070405` | alimentación DC de antenas | u8: `1` = encendida |
+| `0x01070406`, `0x01070407` | fallo DC en la antena A, B | u8: `1` = fallo |
 
 ### Escaneo
 
@@ -83,11 +89,17 @@ total, contándose a sí mismo.
 | `0x01070101` | fin, kHz | u32 |
 | `0x01070102` | paso, kHz | u32: 25, 200 o 1000 |
 | `0x01070108` | resolución, kHz | u32; Wireless Workbench pone el mismo valor que el paso |
-| `0x01070109` | (flags) | u8; Wireless Workbench escribe `0xff` |
-| `0x01070103` | **empezar** | escribir `0` |
-| `0x0107010e` | **parar** | escribir `0` |
-| `0x01070110` | progreso | evento, 0–100 % en pasos de 5 |
-| `0x01070131` | escaneando | evento, 1 durante el escaneo |
+| `0x01070109` | repetir | i8: `-1` (`0xff`) sin fin, como Wireless Workbench; `1` una pasada |
+| `0x0107010a` | peak hold del escaneo | bool |
+| `0x0107010f` | **id de escaneo** | u8, se lee antes de empezar (0–15; `0` en la unidad probada) |
+| `0x01070103` | **empezar** | escribir el id de escaneo |
+| `0x0107010e` | **liberar el id** (para el escaneo) | escribir el id de escaneo |
+| `0x01070110 + id` | progreso de ese escaneo | evento, 0–100 % en pasos de 5 |
+| `0x01070120 + id` | estado final de ese escaneo | 0 sin terminar, 1 terminado, 2 abortado |
+| `0x01070131` | estado del escáner | evento: 0 libre, 1 escaneando |
+| `0x01070132` | quién escanea | CID (16 bytes) del controlador que tiene el escáner |
+| `0x01070134` | id del escaneo activo | u8, 255 si ninguno |
+| `0x0107013a`, `0x0107013b` | barrido actual y su antena | eventos: id del barrido (u32); antena `0` = A, `1` = B |
 | `0x1fffffff` | suscripción a los datos del escaneo | |
 | `0x10000000 + i` | datos | evento de rango: int16 big-endian, décimas de dBm. El primer punto está en **470 MHz + i × 25 kHz**; los siguientes, a un paso de escaneo |
 
@@ -138,6 +150,35 @@ Con `npm run probe`:
   (`sudo route -n add -host <IP> -interface <en…>`). El plugin lo detecta y lo
   explica en el error.
 
+## Documentación técnica del fabricante (diciembre de 2026)
+
+La descripción de dispositivo del AXT600 (interfaz 48), facilitada por un
+ingeniero de Shure, confirma el mapa de arriba y corrige tres nombres: lo que
+llamábamos *flags* es la repetición del escaneo, *parar* es liberar el id de
+escaneo, y `0x0107010f` es el id con el que se escanea. Con eso:
+
+- **El plugin escanea con el id que ofrece la unidad**, y lo usa para empezar,
+  para el progreso y para liberar. Antes usaba siempre el 0: si otro
+  controlador (o una sesión anterior) tenía el 0, la unidad rechazaba el inicio
+  con *reason 5*. *Pendiente de validar con el equipo.*
+- **Ante un rechazo, el plugin lee quién tiene el escáner** (`0x01070132`) y lo
+  nombra si lo oye anunciarse (por ejemplo, Wireless Workbench y su IP). Nunca
+  para el escaneo de otro controlador. *Pendiente de validar.*
+- **Avisos de salud en SoundBase**: sobretemperatura, ventiladores y fallo DC
+  en cada puerto de antena, leídos cada 15 s. Solo lectura. *Pendiente de
+  validar.*
+- **No hay escucha en el AXT600.** Las propiedades de auriculares existen pero
+  son privadas y sin acceso; la escucha con antena, frecuencia, RSSI,
+  modulación detectada y enlace de audio es del AD600.
+
+Para validar, sin Wireless Workbench abierto:
+
+```sh
+npm run inventory -- <IP>   # lee todo lo legible; no escribe nada
+npm run antennas -- <IP>    # peak hold y eventos de antena; restaura peak hold
+npm run probe -- <IP>       # escaneo normal; ahora muestra el id de escaneo
+```
+
 ## Lo que falta confirmar
 
 1. **Los pasos de 25 kHz y 1 MHz**, y los tiempos reales de cada uno.
@@ -146,7 +187,11 @@ Con `npm run probe`:
 3. **865–925 MHz no llegó nunca** en una pasada de 25 kHz de toda la banda.
    Puede ser cosa de la región de la unidad. El plugin rellena ese tramo con el
    suelo de ruido y avisa.
-4. **Qué antena es cuál**, y qué significan `0x01070109` y `0x01070108`.
+4. **Qué antena es cuál.** Con `npm run antennas`: si con el peak hold
+   apagado el segundo barrido sale a veces por debajo del primero, el segundo
+   es la antena B sola, y el plugin puede dar una curva por antena.
+5. **Si una resolución (`0x01070108`) distinta del paso cambia el tiempo de
+   pasada** (`npm run probe -- <IP> --rbw 1000`).
 
 ## Volver a capturar
 

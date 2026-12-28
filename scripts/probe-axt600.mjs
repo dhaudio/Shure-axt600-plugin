@@ -24,8 +24,11 @@ const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? Number(args[i + 1]) : fallback;
 };
-// experiments: --flags 0x01 writes 0x01070109 (Wireless Workbench: 0xff),
-// --rbw kHz writes 0x01070108 (Wireless Workbench: the step)
+// experiments: --rbw kHz writes the resolution bandwidth, 0x01070108 (25, 200
+// or 1000; Wireless Workbench writes the step), to see whether it changes the
+// pass time. --flags writes 0x01070109, which the device description names
+// the repeat request: 0xff (-1) repeats for ever, as Wireless Workbench and the
+// plugin do; 0x01 is one pass. No other value is meaningful.
 const host = args.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
 if (!host) {
   console.error('usage: npm run probe -- <AXT600 IP address> [--start MHz] [--stop MHz] [--step kHz] [--passes N] [--flags 0xff] [--rbw kHz]');

@@ -36,6 +36,40 @@ const FILLING_NOTICE_MS = 5_000;
 // No scan data for this long while sweeping: the scan is restarted once, then
 // the device is reported failed so SoundBase reconnects it.
 const stallMs = () => Number(process.env.SB_AXT600_STALL_MS) || 20_000;
+// How often the unit's health (temperature, fans, antenna DC faults) is read.
+const healthMs = () => Number(process.env.SB_AXT600_HEALTH_MS) || 15_000;
+
+/** The unit's health -> the SoundBase warnings it calls for, by id. */
+export function healthWarnings(h) {
+  const out = {};
+  if (!h) return out;
+  out['axt600-over-temperature'] = h.overTemperature
+    ? {
+        id: 'axt600-over-temperature',
+        severity: 'warning',
+        message:
+          `The AXT600 reports over temperature` +
+          (Number.isFinite(h.temperatureC) ? ` (${h.temperatureC} °C)` : '') +
+          `: check its ventilation.`,
+      }
+    : null;
+  out['axt600-service-fans'] = h.serviceFans
+    ? { id: 'axt600-service-fans', severity: 'warning', message: 'The AXT600 reports that its fans need service.' }
+    : null;
+  for (const port of ['A', 'B']) {
+    const id = `axt600-antenna-${port.toLowerCase()}-dc-fault`;
+    out[id] = h[`antennaDcFault${port}`]
+      ? {
+          id,
+          severity: 'warning',
+          message:
+            `The AXT600 senses a DC power fault on antenna port ${port}: check the cable ` +
+            `and the powered antenna or amplifier on that port. The scan from it may be wrong.`,
+        }
+      : null;
+  }
+  return out;
+}
 
 const MHZ = (hz) => (hz / 1e6).toFixed(3);
 const logLine = (level, message) =>
@@ -124,6 +158,7 @@ class Axt600Adapter {
       this.link = null;
       throw err;
     }
+    this.#startHealth();
     this.unitName = [identity.name ?? identity.model ?? 'AXT600', this.link.host]
       .filter((x) => x && x !== 'simulated')
       .join('-');
@@ -291,6 +326,8 @@ class Axt600Adapter {
   async close() {
     this.sweeping = false;
     this.#stopWatchdog();
+    clearInterval(this.healthTimer);
+    this.healthTimer = null;
     this.assembler?.dispose();
     this.assembler = null;
     this.link?.close();
@@ -386,6 +423,25 @@ class Axt600Adapter {
       note: `step ${step} kHz, level offset ${this.controls.offsetDb} dB`,
       log: (m) => logLine('info', `[${this.device.id}] ${m}`),
     });
+  }
+
+  #startHealth() {
+    if (typeof this.link.readHealth !== 'function') return; // the simulator has none
+    const check = async () => {
+      if (this.checkingHealth || !this.link) return;
+      this.checkingHealth = true;
+      try {
+        const health = await this.link.readHealth();
+        for (const [id, warning] of Object.entries(healthWarnings(health))) this.#warn(id, warning);
+      } catch {
+        // a busy or lost session: the next check, or onFatal, deals with it
+      } finally {
+        this.checkingHealth = false;
+      }
+    };
+    check();
+    this.healthTimer = setInterval(check, healthMs());
+    this.healthTimer.unref?.();
   }
 
   #warn(id, warning) {

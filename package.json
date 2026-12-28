@@ -17,7 +17,9 @@
     "rename": "node scripts/rename.mjs",
     "bump": "node scripts/bump-version.mjs",
     "pack:release": "node scripts/pack-release.mjs",
-    "probe": "node scripts/probe-axt600.mjs"
+    "probe": "node scripts/probe-axt600.mjs",
+    "inventory": "node scripts/inventory-axt600.mjs",
+    "antennas": "node scripts/antennas-axt600.mjs"
   },
   "dependencies": {
     "@soundbase/plugin-contract": "^0.12.2",

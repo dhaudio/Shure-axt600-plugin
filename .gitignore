@@ -8,3 +8,7 @@ runtime/
 __pycache__/
 *.pyc
 probe-axt600-*.json
+inventory-axt600-*.json
+antennas-axt600-*.json
+# the vendor device descriptions are reference only: never commit them
+DDL*.txt

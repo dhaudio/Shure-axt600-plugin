@@ -52,6 +52,8 @@ export async function startFakeAxt600({
   onlyFrom = null, // hear only this source address, as a unit on one network of two
   refuseStarts = 0, // refuse this many scan starts with reason 5, as a unit still busy
   busyAfterStopMs = 0, // refuse a start this soon after a stop, as a unit still winding down
+  scanId = 0, // the scan id the unit offers (0x0107010f); a start with another id is refused
+  heldBy = null, // component id of another controller scanning with the unit: starts are refused
 } = {}) {
   const cid = Buffer.concat([randomBytes(4), Buffer.from('000011dda000000eddcccccc', 'hex')]);
   const socket = dgram.createSocket('udp4');
@@ -65,7 +67,20 @@ export async function startFakeAxt600({
     [0x01070220, str(';25;200;1000')],
     [0x01070201, u32(470_000)],
     [0x01070202, u32(25)],
-    [0x0107010f, Buffer.from([0])],
+    [0x0107010f, Buffer.from([scanId])],
+    // health and antenna state, as the device description lists them
+    [0x01000002, str('FAKE0001')],
+    [0x01000024, Buffer.from([38])], // temperature, °C (i8)
+    [0x01000026, Buffer.from([0])], // fans OK
+    [0x01000028, Buffer.from([0])], // temperature OK
+    [0x0100002b, str('0:15:47')],
+    [0x01070001, u32(470_000)],
+    [0x01070002, u32(952_000)],
+    [0x0107010a, Buffer.from([1])], // peak hold
+    [0x01070402, Buffer.from([0])], // cascade off
+    [0x01070405, Buffer.from([1])], // antenna DC power on
+    [0x01070406, Buffer.from([0])], // no DC fault, port A
+    [0x01070407, Buffer.from([0])], // no DC fault, port B
     [0x01070210, Buffer.from([1])],
     [0x01070200, Buffer.from([0])],
   ]);
@@ -210,7 +225,11 @@ export async function startFakeAxt600({
     for (const item of items) {
       switch (item.vector) {
         case DMP.GET:
-          if (item.address === 0x01070131) replies.push(dmpOne(DMP.GET_REPLY, item.address, Buffer.from([scanning ? 1 : 0])));
+          if (item.address === 0x01070131) replies.push(dmpOne(DMP.GET_REPLY, item.address, Buffer.from([scanning || held ? 1 : 0])));
+          else if (item.address === 0x01070132)
+            replies.push(dmpOne(DMP.GET_REPLY, item.address, held ?? (scanning && state.peer ? state.peer.cid : Buffer.alloc(16))));
+          else if (item.address === 0x01070134)
+            replies.push(dmpOne(DMP.GET_REPLY, item.address, Buffer.from([held ? 0 : scanning ? activeId : 255])));
           else if (props.has(item.address)) replies.push(dmpOne(DMP.GET_REPLY, item.address, props.get(item.address)));
           else replies.push(pdu(DMP.GET_FAIL, 1, Buffer.from([item.address > 0xff ? 0x02 : 0x00]),
             Buffer.concat([item.address > 0xff ? u32(item.address) : Buffer.from([item.address]), Buffer.from([1])])));
@@ -223,7 +242,10 @@ export async function startFakeAxt600({
             break;
           }
           // a real unit refused the start itself, after a SoundBase update mid-scan
-          if (item.address === 0x01070103 && (refuseStarts > 0 || Date.now() - stoppedAt < busyAfterStopMs)) {
+          if (
+            item.address === 0x01070103 &&
+            (refuseStarts > 0 || Date.now() - stoppedAt < busyAfterStopMs || held || item.value[0] !== props.get(0x0107010f)[0])
+          ) {
             if (refuseStarts > 0) refuseStarts -= 1;
             state.refused = (state.refused ?? 0) + 1;
             replies.push(pdu(DMP.SET_FAIL, 1, Buffer.from([0x02]), Buffer.concat([u32(item.address), Buffer.from([5])])));
@@ -249,20 +271,25 @@ export async function startFakeAxt600({
     if (address === 0x01070100) scan.startKhz = value.readUInt32BE(0);
     else if (address === 0x01070101) scan.stopKhz = value.readUInt32BE(0);
     else if (address === 0x01070102) scan.stepKhz = value.readUInt32BE(0);
-    else if (address === 0x01070103) startScan();
-    else if (address === 0x0107010e) stopScan();
+    else if (address === 0x0107010a) props.set(0x0107010a, Buffer.from([value[0] ? 1 : 0]));
+    else if (address === 0x01070103) {
+      activeId = value[0];
+      startScan();
+    } else if (address === 0x0107010e && value[0] === activeId) stopScan();
   }
 
   function startScan() {
     if (scanning) return;
     scanning = true;
     stalled = false;
-    event(0x01070110, Buffer.from([0]));
+    event(0x01070110 + activeId, Buffer.from([0]));
     event(0x01070131, Buffer.from([1]));
     pass();
   }
 
   let stoppedAt = 0;
+  let activeId = 0;
+  let held = heldBy ? Buffer.from(heldBy) : null;
   let stalled = false;
 
   function stopScan() {
@@ -296,14 +323,23 @@ export async function startFakeAxt600({
     tiles.forEach((tile, k) => {
       after((passMs * (k + 1)) / (tiles.length + 1), () => {
         if (!scanning) return;
+        // UNCONFIRMED model: the sweep id and sweep antenna events at each half
+        if (k === 0 || tiles[k - 1].half !== tile.half) {
+          state.sweepId = (state.sweepId ?? 0) + 1;
+          event(0x0107013a, u32(state.sweepId));
+          event(0x0107013b, Buffer.from([tile.half]));
+        }
         // the points of this tile, split into runs around any band it skips
         const runs = [];
         for (let i = 0; i < tile.n; i += 1) {
           const idx = tile.from + i;
           const hz = startHz + idx * stepHz;
           let v;
+          // UNCONFIRMED model: the second half is antenna B, held at the max
+          // of both while scan peak hold (0x0107010a) is on
+          const peakHold = props.get(0x0107010a)[0] === 1;
           if (tile.half === 0) v = levelA[idx] = simulatedLevel(hz, 0, stepHz);
-          else v = Math.max(levelA[idx], simulatedLevel(hz, 1, stepHz));
+          else v = peakHold ? Math.max(levelA[idx], simulatedLevel(hz, 1, stepHz)) : simulatedLevel(hz, 1, stepHz);
           if (skip && hz >= skip[0] && hz <= skip[1]) continue;
           const run = runs[runs.length - 1];
           if (run && run.from + run.values.length === idx) run.values.push(v);
@@ -321,13 +357,13 @@ export async function startFakeAxt600({
         const pct = Math.floor(((k + 1) / tiles.length) * 20) * 5;
         if (pct > (state.lastPct ?? -1) && pct % 5 === 0) {
           state.lastPct = pct;
-          event(0x01070110, Buffer.from([pct]));
+          event(0x01070110 + activeId, Buffer.from([pct]));
         }
       });
     });
     after(passMs, () => {
       if (!scanning) return;
-      if ((state.lastPct ?? 0) < 100) event(0x01070110, Buffer.from([100]));
+      if ((state.lastPct ?? 0) < 100) event(0x01070110 + activeId, Buffer.from([100]));
       state.lastPct = -1;
       pass();
     });
@@ -365,6 +401,14 @@ export async function startFakeAxt600({
     },
     set busyAfterStopMs(ms) {
       busyAfterStopMs = ms;
+    },
+    /** another controller takes (a cid) or frees (null) the scanner */
+    set heldBy(cid) {
+      held = cid ? Buffer.from(cid) : null;
+    },
+    /** change a property the unit reports, e.g. a temperature or an antenna fault */
+    setProperty(address, value) {
+      props.set(address, Buffer.from(value));
     },
     /** stop answering altogether, as a unit that is unplugged */
     /** keep reporting a scan in progress but send no more data, as a stuck unit */

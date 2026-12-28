@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import dgram from 'node:dgram';
 import {
   decimate,
   estimateScanMs,
@@ -676,3 +677,58 @@ test('when the listener cannot start, the error says so', async () => {
 test('a device with no address says so', () => {
   assert.throws(() => createSpectrumAnalyzerAdapter({ id: 'something' }), /no address/);
 });
+
+// ---- scan ids and who holds the scanner (device description, Dec 2026) ----
+
+test('the scan uses the scan id the unit offers, for start, progress and release', async (t) => {
+  // 0x0107010f is the scan id; the start, the progress property (0x01070110 + id)
+  // and the release all name it. A start with another id is refused.
+  const unit = await startFakeAxt600({ scanId: 3 });
+  t.after(() => unit.close());
+  const link = new Axt600NetworkLink({ host: unit.host, cid: unit.cid, port: unit.port });
+  t.after(() => link.close());
+  await link.connect();
+  await link.configureScan(planScan({ startHz: 470e6, stopHz: 616e6, rbwHz: 1e6 }));
+  let passes = 0;
+  await link.startScan(() => {}, () => (passes += 1));
+  const until = Date.now() + 5_000;
+  while (passes < 1 && Date.now() < until) await delay(20);
+  assert.ok(passes >= 1, 'a pass ends on the progress property of scan id 3');
+  await link.stopScan();
+  assert.equal(unit.scanning, false, 'released with its own id');
+  const starts = unit.state.sets.filter(([a]) => a === 0x01070103).map(([, v]) => v[0]);
+  assert.deepEqual(starts, [3]);
+});
+
+test('a scanner held by Wireless Workbench is named, and its scan is left alone', async (t) => {
+  const slpPort = await freePort();
+  const wwbCid = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+  const unit = await startFakeAxt600({ slpPort, heldBy: wwbCid });
+  const slp = new SlpListener({ port: slpPort, multicast: false });
+  t.after(async () => {
+    slp.close();
+    await unit.close();
+  });
+  await slp.start();
+  // Wireless Workbench's own advert, as it multicasts it before joining
+  const advert = Buffer.from(
+    'xx(cid=01234567-89AB-CDEF-0123-456789ABCDEF),(acn-fctn=Wireless Workbench),' +
+      '(acn-uacn=Wireless Workbench),(csl-esta.dmp=esta.sdt/192.168.3.20:5568;esta.dmp/cd:0)',
+    'latin1'
+  );
+  const sender = dgram.createSocket('udp4');
+  await new Promise((r) => sender.send(advert, slpPort, '127.0.0.1', r));
+  sender.close();
+  await delay(50);
+
+  const link = new Axt600NetworkLink({ host: unit.host, cid: unit.cid, port: unit.port, slp });
+  t.after(() => link.close());
+  await link.connect();
+  await assert.rejects(
+    link.configureScan(planScan({ startHz: 470e6, stopHz: 616e6, rbwHz: 1e6 })),
+    (err) => err.code === 'scan_refused' && /Wireless Workbench \(192\.168\.3\.20\)/.test(err.message)
+  );
+  const released = unit.state.sets.filter(([a]) => a === 0x0107010e);
+  assert.equal(released.length, 0, "another controller's scan is never stopped");
+});
+
