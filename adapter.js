@@ -68,6 +68,16 @@ export function healthWarnings(h) {
         }
       : null;
   }
+  out['axt600-peak-hold'] = h.peakHold
+    ? {
+        id: 'axt600-peak-hold',
+        severity: 'info',
+        message:
+          'Peak hold is on in the AXT600 (Manual > Scan > Peak Hold): its levels may stay at ' +
+          'their highest instead of following the live signal. SoundBase keeps its own max-hold; ' +
+          'turn peak hold off on the unit for a live trace.',
+      }
+    : null;
   return out;
 }
 
@@ -461,8 +471,23 @@ class Axt600Adapter {
   }
 }
 
+// The AXT600 tunes 470–865 and 925–952 MHz (user guide): nothing comes for the
+// band between, which is the gap seen on every full-range scan.
+const UNTUNED = [865e6, 925e6];
+
 /** Points the unit did not report in its last pass, named for the user. */
-function gapWarning(missing) {
+export function gapWarning(missing) {
+  const inUntuned = ([a, b]) => a > UNTUNED[0] - 25e3 && b < UNTUNED[1] + 25e3;
+  if (missing.length && missing.every(inUntuned)) {
+    return {
+      id: 'scan-gaps',
+      severity: 'info',
+      message:
+        'The AXT600 does not tune 865–925 MHz (its range is 470–865 and 925–952 MHz): ' +
+        'the trace shows the noise floor there, not a measurement.',
+    };
+  }
+  missing = missing.filter((r) => !inUntuned(r));
   const ranges = missing.map(([a, b]) => (a === b ? `${MHZ(a)} MHz` : `${MHZ(a)}–${MHZ(b)} MHz`));
   const shown = ranges.slice(0, 3).join(', ') + (ranges.length > 3 ? ` and ${ranges.length - 3} more` : '');
   return {

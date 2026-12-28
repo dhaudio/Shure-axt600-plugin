@@ -216,6 +216,7 @@ test('an antenna DC fault and over temperature become warnings, and clear', asyn
     { what: 'the health warnings' }
   );
   assert.ok(!raised.includes('axt600-antenna-a-dc-fault'));
+  assert.ok(raised.includes('axt600-peak-hold'), "the unit's own peak hold is pointed out");
   unit.setProperty(0x01070407, [0]);
   unit.setProperty(0x01000028, [0]);
   await until(

@@ -61,6 +61,7 @@ export const P = {
   ANT_DC_POWER: 0x01070405, // 1: DC power to the antennas on
   ANT_DC_FAULT_A: 0x01070406, // 1: power fault sensed on port A
   ANT_DC_FAULT_B: 0x01070407,
+  PEAK_HOLD: 0x0107010a, // the unit's own scan peak hold (front panel Manual > Scan)
   SCAN_DATA_SUB: 0x1fffffff,
   SCAN_DATA_BASE: 0x10000000,
 };
@@ -323,6 +324,7 @@ export class Axt600NetworkLink {
       P.ANT_DC_POWER,
       P.ANT_DC_FAULT_A,
       P.ANT_DC_FAULT_B,
+      P.PEAK_HOLD,
     ]);
     const byte = (a) => (v.get(a)?.length ? v.get(a)[0] : null);
     const t = v.get(P.TEMPERATURE_C);
@@ -333,6 +335,7 @@ export class Axt600NetworkLink {
       antennaDcPower: byte(P.ANT_DC_POWER) === null ? null : byte(P.ANT_DC_POWER) === 1,
       antennaDcFaultA: byte(P.ANT_DC_FAULT_A) === null ? null : byte(P.ANT_DC_FAULT_A) === 1,
       antennaDcFaultB: byte(P.ANT_DC_FAULT_B) === null ? null : byte(P.ANT_DC_FAULT_B) === 1,
+      peakHold: byte(P.PEAK_HOLD) === null ? null : byte(P.PEAK_HOLD) === 1,
     };
   }
 

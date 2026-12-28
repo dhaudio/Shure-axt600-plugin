@@ -167,6 +167,16 @@ escaneo, y `0x0107010f` es el id con el que se escanea. Con eso:
 - **Avisos de salud en SoundBase**: sobretemperatura, ventiladores y fallo DC
   en cada puerto de antena, leídos cada 15 s. Solo lectura. *Pendiente de
   validar.*
+- **El mismo esquema de id de escaneo** (leer el id, empezar con él, liberarlo)
+  aparece en la documentación de los receptores Axient Digital, ULX-D, MCR y
+  del AD600, así que es la forma prevista de escanear y no una peculiaridad.
+- **Una sola lectura por frecuencia** en los datos: no hay curvas por antena
+  en los datos (el AD600 sí las tiene). Las dos lecturas de cada punto son
+  dos barridos, A y B, que la unidad anuncia con `0x0107013b`.
+- **Peak hold del propio equipo** (`0x0107010a`, en el panel *Manual > Scan >
+  Peak Hold*): si está activado, los niveles pueden quedarse en su máximo en
+  vez de seguir la señal. El plugin lo lee y lo avisa como información; no lo
+  cambia. *Pendiente de validar qué hace exactamente.*
 - **No hay escucha en el AXT600.** Las propiedades de auriculares existen pero
   son privadas y sin acceso; la escucha con antena, frecuencia, RSSI,
   modulación detectada y enlace de audio es del AD600.
@@ -179,14 +189,25 @@ npm run antennas -- <IP>    # peak hold y eventos de antena; restaura peak hold
 npm run probe -- <IP>       # escaneo normal; ahora muestra el id de escaneo
 ```
 
+## Datos de la guía del usuario
+
+- Pasos de 25, 200 y 1000 kHz. Suelo de ruido: −110 dBm a 25 kHz, −100 dBm a
+  200 kHz, −90 dBm a 1 MHz.
+- Tiempo por cada 60 MHz: 48 s a 25 kHz, 7 s a 200 kHz, 1 s a 1 MHz. Todo el
+  rango: 64 s a 25 kHz. La velocidad la marca el paso; el plugin no puede
+  hacerla mayor. Para ir más rápido: paso de 1 MHz o un rango más estrecho.
+- Ocho módulos de escaneo en paralelo.
+- Entradas de antena: máximo −20 dBm; alimentación 12 V DC, 150 mA (máx.
+  300 mA). LED rojo intermitente = fallo de alimentación.
+
 ## Lo que falta confirmar
 
 1. **Los pasos de 25 kHz y 1 MHz**, y los tiempos reales de cada uno.
 2. **Si hace falta anunciarse por SLP.** El plugin lo hace, como Wireless
    Workbench. No está claro si el equipo lo exige.
-3. **865–925 MHz no llegó nunca** en una pasada de 25 kHz de toda la banda.
-   Puede ser cosa de la región de la unidad. El plugin rellena ese tramo con el
-   suelo de ruido y avisa.
+3. ~~**865–925 MHz no llegó nunca**~~ Resuelto: según la guía del usuario el
+   AXT600 sintoniza 470–865 y 925–952 MHz. El plugin rellena ese tramo con el
+   suelo de ruido y el aviso lo dice así.
 4. **Qué antena es cuál.** Con `npm run antennas`: si con el peak hold
    apagado el segundo barrido sale a veces por debajo del primero, el segundo
    es la antena B sola, y el plugin puede dar una curva por antena.

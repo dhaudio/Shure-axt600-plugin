@@ -732,3 +732,11 @@ test('a scanner held by Wireless Workbench is named, and its scan is left alone'
   assert.equal(released.length, 0, "another controller's scan is never stopped");
 });
 
+
+test('a gap in 865–925 MHz is named as the band the AXT600 does not tune', async () => {
+  const { gapWarning } = await import('../adapter.js');
+  assert.match(gapWarning([[865.025e6, 924.975e6]]).message, /does not tune 865–925 MHz/);
+  const both = gapWarning([[600e6, 605e6], [866e6, 924e6]]).message;
+  assert.match(both, /600\.000–605\.000 MHz/);
+  assert.doesNotMatch(both, /866/);
+});
